@@ -113,13 +113,19 @@ identity encoded as above together with lowercase SHA-256 hex of the
 can supply this review.
 
 One action changes one Module. For an add, the name must be absent in both the
-review and the locked read. Separate additions can therefore reuse the freshest
-valid library. Overwrite and delete require an existing reviewed name and a
-match on the entire existing revision. Rename also requires an absent
-destination at review and commit. Any revision change requires reviewing these
-actions again, even if the entry appears unchanged. Outfit copy binds both
-entries to that same revision. Cache refresh and a change of configured folder
-invalidate earlier UI drafts and confirmations.
+review and the locked read. Separate additions can reuse a valid existing
+library even if the reviewed file was absent or its revision changed. If the
+review observed a file and the locked read finds it missing, refuse with
+`library_changed` before staging. Creation requires a fresh review of the
+missing file. Deleting the last Module leaves a valid empty file, which can
+still accept a disjoint add.
+
+Overwrite and delete require an existing reviewed name and a match on the
+entire existing revision. Rename also requires an absent destination at review
+and commit. Any revision change requires reviewing these actions again, even
+if the entry appears unchanged. Outfit copy binds both entries to that same
+revision. Cache refresh and a change of configured folder invalidate earlier
+UI drafts and confirmations.
 
 The manager retains unrelated entry extensions, existing Attribute Groups and
 graph metadata. It refuses a flat body edit if rebuilding the graph would drop

@@ -143,6 +143,47 @@ def test_ordinary_legacy_wrapper_and_unknown_fields_survive(path):
 
 
 @native
+def test_add_requires_new_review_after_existing_library_disappears(path):
+    original = b'{ "one": "first", "two": {"body": "second", "extra": true} }\r\n'
+    path.write_bytes(original)
+    reviewed = library.inspect_global_module_library(path)
+    assert reviewed.review.revision is not None
+    recovery = path.with_name("recovered-library.json")
+    path.rename(recovery)
+
+    with pytest.raises(library.GlobalLibraryWriteError, match="library_changed") as error:
+        library.write_global_module_library(path, reviewed.review, "new", {"body": "added"})
+
+    assert error.value.outcome == "refused"
+    assert not path.exists()
+    assert list(path.parent.iterdir()) == [recovery]
+    assert recovery.read_bytes() == original
+
+    fresh = library.inspect_global_module_library(path)
+    assert fresh.review.revision is None
+    result = library.write_global_module_library(path, fresh.review, "new", {"body": "added"})
+    assert result.outcome == "committed_verified"
+    assert result.backup_name is None
+    assert json.loads(path.read_bytes()) == {"new": {"body": "added"}}
+    assert recovery.read_bytes() == original
+
+
+@native
+def test_add_can_rebase_after_a_cooperating_writer_empties_the_existing_file(path):
+    path.write_bytes(b'{"old":"original"}')
+    reviewed = library.inspect_global_module_library(path)
+    library.write_global_module_library(path, reviewed.review, "old")
+    empty = path.read_bytes()
+    assert json.loads(empty) == {}
+
+    result = library.write_global_module_library(path, reviewed.review, "new", {"body": "added"})
+
+    assert result.outcome == "committed_verified"
+    assert json.loads(path.read_bytes()) == {"new": {"body": "added"}}
+    assert (path.parent / result.backup_name).read_bytes() == empty
+
+
+@native
 def test_old_reference_assets_are_read_only_and_never_copied_to_backup(path):
     path.write_bytes(b'{"existing":{"body":"x"}}')
     reviewed = library.inspect_global_module_library(path)

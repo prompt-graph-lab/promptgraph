@@ -341,6 +341,10 @@ def _commit(folder, path, review, name, entry, rename_from):
     native.verify_directory(directory, folder)
     target = os.path.join(folder.path, LIBRARY_FILENAME)
     revision, original = _read(target)
+    if revision is None and review.revision is not None:
+        # Cooperating deletes leave a valid empty file. A disappeared
+        # library requires a fresh review before it can be created again.
+        raise GlobalLibraryWriteError("library_changed")
     entries, _, wrapped, problem = _decode(original)
     if problem:
         raise GlobalLibraryWriteError(problem)
