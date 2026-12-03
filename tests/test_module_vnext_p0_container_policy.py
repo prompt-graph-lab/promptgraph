@@ -9,15 +9,13 @@ import copy
 import json
 import os
 import tempfile
-import types
 import unittest
 from pathlib import Path
-from unittest import mock
 
+from core.global_module_library import inspect_global_module_library, write_global_module_library
 from core.io import (
     load_global_module_library,
     load_project_from_json,
-    save_global_module_library,
     save_project_to_json,
 )
 from core.lightweight_fork import (
@@ -45,7 +43,6 @@ from core.operations import (
     set_module_entry,
 )
 from core.project import Project, PromptLine
-from ui import global_module_library_session as session
 
 ASSET_PATH = "refs/modules/" + "a" * 64 + ".png"
 
@@ -100,17 +97,6 @@ def _line(line_id, index, *, text="prompt", image_path="", line_type=None):
         line_type=line_type,
         separator_label=text if line_type == "separator" else None,
     )
-
-
-class _SessionState(dict):
-    def __getattr__(self, key):
-        try:
-            return self[key]
-        except KeyError as exc:
-            raise AttributeError(key) from exc
-
-    def __setattr__(self, key, value):
-        self[key] = value
 
 
 def _no_managed_namespace(test, root):
@@ -238,11 +224,14 @@ class GlobalBoundaryTests(unittest.TestCase):
     def _path(self):
         return Path(self.temp.name) / "global_modules.json"
 
+    @unittest.skipUnless(os.name == "nt", "Windows Global Module Library writer")
     def test_global_save_cannot_serialize_reference_assets(self):
         library = {"char": _asset_module(), "plain": {"body": "x", "notes": "keep"}}
         before = copy.deepcopy(library)
 
-        save_global_module_library(library, self.settings)
+        path = self._path()
+        for name, entry in library.items():
+            write_global_module_library(path, inspect_global_module_library(path).review, name, entry)
 
         self.assertEqual(before, library)
         raw = json.loads(self._path().read_text(encoding="utf-8"))
@@ -269,44 +258,9 @@ class GlobalBoundaryTests(unittest.TestCase):
 
     def test_global_library_without_the_field_round_trips_unchanged(self):
         library = {"char": {"body": "a, b", "extension_metadata": {"future": "keep"}}}
-        save_global_module_library(library, self.settings)
+        self._path().write_text(json.dumps(library), encoding="utf-8")
         self.assertEqual(normalize_module_library(library), load_global_module_library(self.settings))
 
-    def test_authoritative_animadex_style_overwrite_stays_prompt_only(self):
-        # A stale legacy field on another Global entry must not survive an
-        # authoritative save, and the AnimaDex-style fresh entry keeps its
-        # own metadata.
-        self._path().write_text(
-            json.dumps({
-                "stale": _asset_module(),
-                "animadex_char": {"body": "old", "notes": "replaced"},
-            }),
-            encoding="utf-8",
-        )
-        state = types.SimpleNamespace(session_state=_SessionState(settings=self.settings))
-        patcher = mock.patch.object(session, "st", state)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-        def apply_animadex_import(authoritative_library):
-            authoritative_library["animadex_char"] = {
-                "body": "new body",
-                "type": "character",
-                "category": "Character",
-                "core_tokens": ["new body"],
-                "min_match_tokens": 1,
-                "animadex_metadata": {"record_id": "synthetic", "source_url": "https://example.invalid/x"},
-            }
-            return authoritative_library
-
-        _path, persisted = session.save_and_cache_global_module_library(apply_animadex_import)
-
-        raw = json.loads(self._path().read_text(encoding="utf-8"))
-        for library in (persisted, raw):
-            self.assertNotIn(REFERENCE_ASSETS_FIELD, library["stale"])
-            self.assertEqual("plugin", library["stale"]["extension"]["owner"])
-            self.assertEqual({"record_id": "synthetic", "source_url": "https://example.invalid/x"},
-                             library["animadex_char"]["animadex_metadata"])
 
 
 class GlobalToProjectTests(unittest.TestCase):

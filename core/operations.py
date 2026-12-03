@@ -834,7 +834,7 @@ def get_project_line_groups(project: Project) -> Dict[str, List[str]]:
         project.line_groups = {}
     return project.line_groups
 
-def normalize_module_library(project_or_library) -> Dict[str, Dict[str, Any]]:
+def normalize_module_library(project_or_library, *, strict_graphs=False) -> Dict[str, Dict[str, Any]]:
     library = project_or_library
     if hasattr(project_or_library, "module_library"):
         if project_or_library.module_library is None:
@@ -857,6 +857,8 @@ def normalize_module_library(project_or_library) -> Dict[str, Dict[str, Any]]:
         graph = normalize_module_graph(module_name, normalized_entry if isinstance(entry, dict) else body, module_type)
         graph_errors = validate_module_graph(graph)
         if graph_errors:
+            if strict_graphs:
+                raise ValueError("Invalid module graph")
             logger.warning(f"Invalid module graph for {module_name}: {'; '.join(graph_errors)}")
             graph = create_blank_module_graph(module_name, body, module_type)
         if not body:

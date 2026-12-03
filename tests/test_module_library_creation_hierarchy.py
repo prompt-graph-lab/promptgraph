@@ -119,8 +119,6 @@ class ModuleLibraryCreationHierarchyTests(unittest.TestCase):
         )
         exact_keys = (
             "global_module_save_name",
-            "global_module_save_overwrite",
-            "global_module_save_btn",
             "global_module_load_name",
             "global_module_load_overwrite",
             "global_module_load_btn",
@@ -143,6 +141,8 @@ class ModuleLibraryCreationHierarchyTests(unittest.TestCase):
         for key in exact_keys:
             self.assertEqual(source.count(f'key="{key}"'), 1, key)
         self.assertEqual(source.count("global_module_save_category_"), 1)
+        self.assertEqual(source.count('key=f"global_module_save_overwrite_'), 1)
+        self.assertEqual(source.count('key=f"global_module_save_btn_'), 1)
 
     def test_transfer_and_blank_creation_semantics_are_unchanged(self):
         source = self._function_source(

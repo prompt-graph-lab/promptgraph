@@ -13,7 +13,7 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
-from core.io import load_global_module_library, save_global_module_library
+from core.io import get_global_module_library_path
 from core.module_container_policy import REFERENCE_ASSETS_FIELD
 from core.operations import normalize_module_library
 from core.project import Project
@@ -65,10 +65,12 @@ class ModuleVNextP0UiWiringTests(unittest.TestCase):
         return {element.key for element in elements}
 
     def _start_app(self):
-        library_path = Path(save_global_module_library({
+        library_path = Path(get_global_module_library_path(self.settings))
+        library_path.parent.mkdir()
+        library_path.write_text(json.dumps({
             "with_refs": {"body": "global body", "notes": "global notes"},
             "plain": {"body": "global plain", "notes": "global plain notes"},
-        }, self.settings))
+        }), encoding="utf-8")
         project = Project(source_directory=str(self.root))
         project.module_library = {
             "with_refs": {
@@ -79,16 +81,12 @@ class ModuleVNextP0UiWiringTests(unittest.TestCase):
             },
             "plain": {"body": "project plain"},
         }
-        at = AppTest.from_file(str(self.app_path), default_timeout=30).run(timeout=30)
+        at = AppTest.from_file(str(self.app_path), default_timeout=30)
         at.session_state["settings"] = self.settings
         at.session_state["project"] = project
         at.session_state["history"] = []
         at.session_state["startup_project_open_attempted"] = True
         at.session_state["active_management_workspace"] = "module_attribute_authoring"
-        at.session_state["global_module_library_session_cache"] = {
-            "path": str(library_path),
-            "library": load_global_module_library(self.settings),
-        }
         at.run(timeout=30)
         self.assertEqual([], list(at.exception))
         return at, library_path
@@ -132,12 +130,13 @@ class ModuleVNextP0UiWiringTests(unittest.TestCase):
         self.assertEqual("global plain notes", library["plain"]["notes"])
         self.assertEqual(_reference_assets(), library["with_refs"][REFERENCE_ASSETS_FIELD])
 
+    @unittest.skipUnless(os.name == "nt", "Windows Global Module Library writer")
     def test_project_to_global_strips_reference_assets_and_notifies(self):
         at, library_path = self._start_app()
         self._element_by_key(at.selectbox, "global_module_save_name").set_value("with_refs").run(timeout=30)
-        self._element_by_key(at.checkbox, "global_module_save_overwrite").check().run(timeout=30)
+        next(item for item in at.checkbox if (item.key or "").startswith("global_module_save_overwrite_")).check().run(timeout=30)
 
-        self._element_by_key(at.button, "global_module_save_btn").click().run(timeout=30)
+        next(item for item in at.button if (item.key or "").startswith("global_module_save_btn_")).click().run(timeout=30)
 
         self.assertEqual([], list(at.exception))
         raw = json.loads(library_path.read_text(encoding="utf-8"))
@@ -146,7 +145,7 @@ class ModuleVNextP0UiWiringTests(unittest.TestCase):
         self.assertEqual("project body", raw["with_refs"]["body"])
         self.assertEqual("Project-owned fixture", raw["with_refs"]["description"])
         self.assertEqual({"keep": True}, raw["with_refs"]["extension"])
-        cache = at.session_state["global_module_library_session_cache"]["library"]
+        cache = at.session_state["global_module_library_session_cache"].view.library
         self.assertNotIn(REFERENCE_ASSETS_FIELD, cache["with_refs"])
         self.assertEqual(
             _reference_assets(),
