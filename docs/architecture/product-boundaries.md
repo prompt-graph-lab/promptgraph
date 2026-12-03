@@ -6,6 +6,7 @@ PromptGraph Pro now treats reusable module work as a practical production-assist
 
 - Project modules remain project-local and are the active source for insertion, replacement, export, and active prompt expansion.
 - Global Module Library v1 stores reusable user assets in `~/PromptGraph/modules/global_modules.json`.
+- Global Module Library writes follow the [cooperative writer protocol](global-module-library-write-protocol.md) on local fixed NTFS.
 - Saving globally copies a saved project module into the user-level library.
 - Loading globally copies a global module into the current project library.
 - There is no synchronization, versioning, inheritance, dependency management, remote repository, or marketplace behavior.

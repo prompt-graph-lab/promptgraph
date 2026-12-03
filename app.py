@@ -81,9 +81,15 @@ from ui.animadex_path_controller import (
     save_animadex_local_path_default,
     clear_animadex_local_path_default,
 )
+from core.global_module_library import (
+    GlobalLibraryWriteError,
+    global_module_import_entry,
+    preserve_global_module_graph_fields,
+)
 from ui.global_module_library_session import (
-    cache_global_module_library_for_session,
     get_session_global_module_library,
+    global_module_write_problem,
+    reload_session_global_module_library,
     save_and_cache_global_module_library,
 )
 from ui.graph_edit_browser_controller import (
@@ -16383,7 +16389,7 @@ def _existing_local_image_path(path):
     return candidate if os.path.exists(candidate) and os.path.isfile(candidate) else ""
 
 
-def render_animadex_browser_section(project, global_library, global_module_names):
+def render_animadex_browser_section(project, global_library, global_module_names, library_session):
     initialize_animadex_browser_path()
     with st.expander("AnimaDex Browser (Experimental)", expanded=False):
         st.caption("Browse local AnimaDex SQLite, CSV, or thumbnail data and import one selected character as a Global Module.")
@@ -16654,51 +16660,45 @@ def render_animadex_browser_section(project, global_library, global_module_names
         module_exists = module_name in global_library
         allow_overwrite = False
         if module_exists:
+            st.caption(
+                "Current Global Module body: "
+                + _short_preview(get_module_body(global_library, module_name), 160)
+            )
             allow_overwrite = st.checkbox(
                 "Overwrite/update existing Global Module",
                 value=False,
-                key=f"animadex_overwrite_{selected_id}_{module_name}",
+                key=f"animadex_overwrite_{selected_id}_{module_name}_{library_session.widget_key}",
             )
         if validation_error:
             st.warning(validation_error)
 
-        import_disabled = bool(validation_error) or (module_exists and not allow_overwrite)
+        import_disabled = (
+            library_session.view.review is None
+            or bool(validation_error)
+            or (module_exists and not allow_overwrite)
+        )
         if st.button(
             "Import as Global Module",
             type="primary",
             disabled=import_disabled,
-            key=f"animadex_import_global_module_{selected_id}",
+            key=f"animadex_import_global_module_{selected_id}_{module_name}_{library_session.widget_key}",
         ):
-            def apply_animadex_import(authoritative_library):
-                if (
-                    module_name in authoritative_library
-                    and not (module_exists and allow_overwrite)
-                ):
-                    raise GlobalModuleLibraryWriteConflict(
-                        "That Global Module was added in another session. "
-                        "Reload and confirm overwrite before importing."
-                    )
-                authoritative_library[module_name] = {
+            imported_entry = global_module_import_entry(
+                library_session.view.raw_entries.get(module_name),
+                {
                     "body": preview["module_body"],
                     "type": preview["module_type"],
                     "category": "Character",
                     "core_tokens": preview["core_tokens"],
                     "min_match_tokens": preview["min_match_tokens"],
                     "animadex_metadata": preview["persisted_metadata"],
-                }
-                return authoritative_library
-
-            try:
-                saved_path, _ = save_and_cache_global_module_library(
-                    apply_animadex_import
-                )
-            except GlobalModuleLibraryWriteConflict as exc:
-                st.warning(str(exc))
+                },
+            )
+            if not save_and_cache_global_module_library(
+                library_session, module_name, imported_entry, overwrite=allow_overwrite
+            ):
                 st.stop()
-            except Exception as exc:
-                st.error(f"Global Module Libraryを保存できませんでした: {exc}")
-                st.stop()
-            st.session_state.global_module_library_notice = f"Imported AnimaDex module '{module_name}' to {saved_path}."
+            st.session_state.global_module_library_notice = f"Imported AnimaDex module '{module_name}' to {library_session.path}."
             st.session_state.global_module_manager_pending_selection = module_name
             st.session_state.pop("global_module_candidate_scan", None)
             st.rerun()
@@ -16754,10 +16754,6 @@ def clear_global_module_library_search_query() -> None:
     st.session_state[GLOBAL_MODULE_LIBRARY_SEARCH_WIDGET_KEY] = ""
 
 
-class GlobalModuleLibraryWriteConflict(RuntimeError):
-    """Raised when an explicit mutation is stale against the latest JSON."""
-
-
 def prepare_global_module_search_selection_state(
     widget_key: str,
     visible_names,
@@ -16786,6 +16782,7 @@ def render_global_module_manager_section(
     project,
     global_library,
     global_module_search_result,
+    library_session,
 ):
     global_module_names = list(
         global_module_search_result.get("all_names", [])
@@ -16794,7 +16791,8 @@ def render_global_module_manager_section(
         global_module_search_result.get("matched_names", [])
     )
     if not global_module_names:
-        st.caption("No global modules to edit yet.")
+        if not library_session.view.problem:
+            st.caption("No global modules to edit yet.")
         return
 
     category_filter = st.selectbox(
@@ -16862,7 +16860,7 @@ def render_global_module_manager_section(
     max_match_tokens = max(1, len(module_tokens))
     current_min_match = max(1, min(current_min_match or max_match_tokens, max_match_tokens))
 
-    edit_key = selected_name
+    edit_key = f"{selected_name}_{library_session.widget_key}"
     edited_name = st.text_input(
         "Module name",
         value=selected_name,
@@ -16889,7 +16887,7 @@ def render_global_module_manager_section(
     if core_key not in st.session_state:
         st.session_state[core_key] = _format_module_rule_text(current_core_tokens)
 
-    render_module_token_inspector(project, "global_module_manager", selected_name, body_key, core_key)
+    render_module_token_inspector(project, "global_module_manager", edit_key, body_key, core_key)
 
     with st.expander("Module Body (Advanced)", expanded=False):
         edited_body = st.text_area(
@@ -16945,7 +16943,10 @@ def render_global_module_manager_section(
         if st.button(
             "Save Global Module",
             type="primary",
-            disabled=bool(validation_error) or not selected_target_is_visible,
+            disabled=(
+                library_session.view.review is None
+                or bool(validation_error) or not selected_target_is_visible
+            ),
             key=f"global_module_manager_save_{edit_key}",
         ):
             if (
@@ -16956,53 +16957,26 @@ def render_global_module_manager_section(
                     "VisibleなGlobal Moduleを選び直してください。"
                 )
                 st.stop()
-            def apply_manager_update(authoritative_library):
-                if selected_name not in authoritative_library:
-                    raise GlobalModuleLibraryWriteConflict(
-                        "The selected Global Module changed in another "
-                        "session. Reload and review it again."
-                    )
-                if (
-                    authoritative_library.get(selected_name)
-                    != global_library.get(selected_name)
-                ):
-                    raise GlobalModuleLibraryWriteConflict(
-                        "The selected Global Module was updated in another "
-                        "session. Reload and review it again."
-                    )
-                if (
-                    edited_name != selected_name
-                    and edited_name in authoritative_library
-                ):
-                    raise GlobalModuleLibraryWriteConflict(
-                        "The destination Global Module name now exists. "
-                        "Reload and choose another name."
-                    )
-                preserved_entry = update_module_entry_preserving_metadata(
-                    authoritative_library.get(selected_name, {}),
-                    edited_name,
-                    edited_body,
-                    edited_type,
-                    edited_core_tokens,
-                    int(edited_min_match),
-                    edited_category,
-                )
-                authoritative_library[edited_name] = preserved_entry
-                if edited_name != selected_name:
-                    authoritative_library.pop(selected_name, None)
-                return authoritative_library
-
+            previous = library_session.view.raw_entries[selected_name]
+            renamed = edited_name != selected_name
+            edited_entry = update_module_entry_preserving_metadata(
+                previous, edited_name, edited_body, edited_type, edited_core_tokens,
+                int(edited_min_match), edited_category,
+            )
             try:
-                saved_path, _ = save_and_cache_global_module_library(
-                    apply_manager_update
+                edited_entry = preserve_global_module_graph_fields(
+                    previous, edited_entry, body_changed=edited_body != current_body,
+                    renamed=renamed, type_changed=edited_type != current_type,
                 )
-            except GlobalModuleLibraryWriteConflict as exc:
-                st.warning(str(exc))
+            except GlobalLibraryWriteError as exc:
+                st.warning(global_module_write_problem(exc.code))
                 st.stop()
-            except Exception as exc:
-                st.error(f"Global Module Libraryを保存できませんでした: {exc}")
+            if not save_and_cache_global_module_library(
+                library_session, edited_name, edited_entry,
+                overwrite=not renamed, rename_from=selected_name if renamed else None,
+            ):
                 st.stop()
-            st.session_state.global_module_library_notice = f"Saved global module '{edited_name}' to {saved_path}."
+            st.session_state.global_module_library_notice = f"Saved global module '{edited_name}' to {library_session.path}."
             st.session_state.global_module_manager_pending_selection = edited_name
             st.session_state.pop("global_module_candidate_scan", None)
             st.rerun()
@@ -17014,7 +16988,8 @@ def render_global_module_manager_section(
         if st.button(
             "Delete Global Module",
             disabled=(
-                delete_confirmation != selected_name
+                library_session.view.review is None
+                or delete_confirmation != selected_name
                 or not selected_target_is_visible
             ),
             key=f"global_module_manager_delete_{edit_key}",
@@ -17027,35 +17002,9 @@ def render_global_module_manager_section(
                     "VisibleなGlobal Moduleを選び直してください。"
                 )
                 st.stop()
-            def apply_manager_delete(authoritative_library):
-                if selected_name not in authoritative_library:
-                    raise GlobalModuleLibraryWriteConflict(
-                        "The selected Global Module was already removed in "
-                        "another session. Reload the Library."
-                    )
-                if (
-                    authoritative_library.get(selected_name)
-                    != global_library.get(selected_name)
-                ):
-                    raise GlobalModuleLibraryWriteConflict(
-                        "The selected Global Module was updated in another "
-                        "session. Reload before deleting it."
-                    )
-                authoritative_library.pop(selected_name, None)
-                return authoritative_library
-
-            try:
-                saved_path, _ = save_and_cache_global_module_library(
-                    apply_manager_delete
-                )
-            except GlobalModuleLibraryWriteConflict as exc:
-                st.warning(str(exc))
+            if not save_and_cache_global_module_library(library_session, selected_name):
                 st.stop()
-            except Exception as exc:
-                st.error(f"Global Module Libraryを保存できませんでした: {exc}")
-                st.stop()
-            st.session_state.global_module_library_notice = f"Deleted global module '{selected_name}' from {saved_path}."
-            st.session_state.pop("global_module_candidate_scan", None)
+            st.session_state.global_module_library_notice = f"Deleted global module '{selected_name}' from {library_session.path}."
             st.session_state.pop("global_module_manager_pending_selection", None)
             st.rerun()
 
@@ -17086,50 +17035,29 @@ def render_global_module_manager_section(
                 st.warning("同名のAttribute Groupが既にあります。別名を指定してください。")
             if st.button(
                 "Attribute Groupとして追加",
-                disabled=not group_name.strip() or duplicate_group,
+                disabled=(
+                    library_session.view.review is None or not group_name.strip() or duplicate_group
+                ),
                 key=f"global_module_outfit_add_attribute_group_{edit_key}",
             ):
-                operation_result = {}
-
-                def apply_outfit_attribute_copy(authoritative_library):
-                    for module_name in (selected_name, target_character):
-                        if (
-                            authoritative_library.get(module_name)
-                            != global_library.get(module_name)
-                        ):
-                            raise GlobalModuleLibraryWriteConflict(
-                                "A source or target Global Module changed in "
-                                "another session. Reload and review it again."
-                            )
-                    result = copy_outfit_module_to_character_attribute_group(
-                        authoritative_library,
-                        selected_name,
-                        target_character,
-                        group_name,
-                    )
-                    operation_result.update(result)
-                    if not result.get("ok"):
-                        raise GlobalModuleLibraryWriteConflict(
-                            result.get(
-                                "message",
-                                "Attribute Groupを追加できませんでした。",
-                            )
-                        )
-                    return result["library"]
-
-                try:
-                    save_and_cache_global_module_library(
-                        apply_outfit_attribute_copy
-                    )
-                except GlobalModuleLibraryWriteConflict as exc:
-                    st.warning(str(exc))
-                    st.stop()
-                except Exception as exc:
-                    st.error(f"Global Module Libraryを保存できませんでした: {exc}")
-                    st.stop()
-                st.session_state.global_module_library_notice = (
-                    operation_result["message"]
+                result = copy_outfit_module_to_character_attribute_group(
+                    global_library, selected_name, target_character, group_name,
                 )
+                if not result["ok"]:
+                    st.warning(result["message"])
+                    st.stop()
+                previous = library_session.view.raw_entries[target_character]
+                group_key = result["group_key"]
+                groups = {
+                    **previous.get("attribute_groups", {}),
+                    group_key: result["library"][target_character]["attribute_groups"][group_key],
+                }
+                if not save_and_cache_global_module_library(
+                    library_session, target_character,
+                    {**previous, "attribute_groups": groups}, overwrite=True,
+                ):
+                    st.stop()
+                st.session_state.global_module_library_notice = result["message"]
                 st.session_state.global_module_manager_pending_selection = target_character
                 st.rerun()
 
@@ -17144,7 +17072,10 @@ def render_create_module_from_scratch_section(project):
             return
 
         module_names = get_available_modules(project)
-        project_module_names = sorted(get_project_module_library(project).keys())
+        from core.operations import normalize_module_library
+
+        project_library = normalize_module_library(project.module_library)
+        project_module_names = sorted(project_library)
         global_notice = st.session_state.pop("global_module_library_notice", "")
         if global_notice:
             st.success(global_notice)
@@ -17154,9 +17085,14 @@ def render_create_module_from_scratch_section(project):
             "ユーザー環境全体で共有するModule Libraryです。"
             "Project JSONとは別に保存されます。"
         )
-        global_library_path = get_global_module_library_path(st.session_state.settings)
-        st.caption(f"Storage: {global_library_path}")
-        global_library = get_session_global_module_library()
+        library_session = get_session_global_module_library()
+        st.caption(f"Storage: {library_session.path}")
+        if st.button("Reload Global Module Library", key="global_module_library_reload"):
+            reload_session_global_module_library()
+            st.rerun()
+        if library_session.view.problem:
+            st.warning(global_module_write_problem(library_session.view.problem))
+        global_library = library_session.view.library
         global_module_names = sorted(global_library)
         ordered_global_library = {
             name: global_library[name]
@@ -17194,10 +17130,10 @@ def render_create_module_from_scratch_section(project):
             "Global Modules: "
             f"{global_module_search_result['total_count']}"
         )
-        if not global_module_names:
+        if not global_module_names and not library_session.view.problem:
             st.info("Global Module Library is empty.")
 
-        render_animadex_browser_section(project, global_library, global_module_names)
+        render_animadex_browser_section(project, global_library, global_module_names, library_session)
 
         st.divider()
         st.markdown("#### Project → Global / Project Moduleをグローバル保存")
@@ -17219,23 +17155,29 @@ def render_create_module_from_scratch_section(project):
             save_global_category = st.selectbox(
                 "カテゴリ",
                 options=GLOBAL_MODULE_CATEGORIES,
-                index=GLOBAL_MODULE_CATEGORIES.index(get_module_category(get_project_module_library(project), save_global_name)),
+                index=GLOBAL_MODULE_CATEGORIES.index(get_module_category(project_library, save_global_name)),
                 key=f"global_module_save_category_{save_global_name}",
             )
             global_module_exists = save_global_name in global_library
             allow_global_overwrite = True
             if global_module_exists:
+                st.caption(
+                    "Current Global Module body: "
+                    + _short_preview(get_module_body(global_library, save_global_name), 160)
+                )
                 allow_global_overwrite = st.checkbox(
                     "Overwrite existing global module",
                     value=False,
-                    key="global_module_save_overwrite",
+                    key=f"global_module_save_overwrite_{save_global_name}_{library_session.widget_key}",
                 )
             if st.button(
                 "Save to Global Library",
-                disabled=global_module_exists and not allow_global_overwrite,
-                key="global_module_save_btn",
+                disabled=(
+                    library_session.view.review is None
+                    or (global_module_exists and not allow_global_overwrite)
+                ),
+                key=f"global_module_save_btn_{save_global_name}_{library_session.widget_key}",
             ):
-                project_library = get_project_module_library(st.session_state.project)
                 visual_references_omitted = module_has_reference_assets(
                     project_library[save_global_name]
                 )
@@ -17244,34 +17186,15 @@ def render_create_module_from_scratch_section(project):
                 )
                 project_module_entry["category"] = save_global_category
 
-                def apply_project_to_global(authoritative_library):
-                    if (
-                        save_global_name in authoritative_library
-                        and not (
-                            global_module_exists
-                            and allow_global_overwrite
-                        )
-                    ):
-                        raise GlobalModuleLibraryWriteConflict(
-                            "That Global Module was added in another session. "
-                            "Reload and confirm overwrite before saving."
-                        )
-                    authoritative_library[save_global_name] = copy.deepcopy(
-                        project_module_entry
-                    )
-                    return authoritative_library
-
-                try:
-                    saved_path, _ = save_and_cache_global_module_library(
-                        apply_project_to_global
-                    )
-                except GlobalModuleLibraryWriteConflict as exc:
-                    st.warning(str(exc))
+                entry = global_module_import_entry(
+                    library_session.view.raw_entries.get(save_global_name), project_module_entry
+                )
+                if not save_and_cache_global_module_library(
+                    library_session, save_global_name, entry,
+                    overwrite=global_module_exists and allow_global_overwrite,
+                ):
                     st.stop()
-                except Exception as exc:
-                    st.error(f"Global Module Libraryを保存できませんでした: {exc}")
-                    st.stop()
-                st.session_state.global_module_library_notice = f"Saved global module '{save_global_name}' to {saved_path}."
+                st.session_state.global_module_library_notice = f"Saved global module '{save_global_name}' to {library_session.path}."
                 if visual_references_omitted:
                     st.session_state.global_module_library_notice += (
                         " " + GLOBAL_MODULE_VISUAL_REFERENCES_OMITTED_NOTICE
@@ -17303,9 +17226,7 @@ def render_create_module_from_scratch_section(project):
             project_module_exists = load_global_name in project_module_names
             project_module_has_visual_references = (
                 project_module_exists
-                and module_has_reference_assets(
-                    get_project_module_library(project).get(load_global_name)
-                )
+                and module_has_reference_assets(project_library.get(load_global_name))
             )
             allow_project_overwrite = True
             if project_module_has_visual_references:
@@ -17360,7 +17281,7 @@ def render_create_module_from_scratch_section(project):
                 st.rerun()
         elif global_module_names:
             st.info("検索条件に一致するGlobal Moduleはありません。")
-        else:
+        elif not library_session.view.problem:
             st.caption("No global modules saved yet.")
 
         st.divider()
@@ -17373,6 +17294,7 @@ def render_create_module_from_scratch_section(project):
             project,
             global_library,
             global_module_search_result,
+            library_session,
         )
 
         st.divider()

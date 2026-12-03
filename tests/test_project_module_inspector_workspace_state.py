@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from core.global_module_library import preserve_global_module_graph_fields
 from core.operations import (
     MODULE_TYPES,
     get_module_body,
@@ -291,11 +292,15 @@ class ProjectModuleInspectorWorkspaceStateTests(unittest.TestCase):
                 library = get_project_module_library(fixture)
                 before = copy.deepcopy(library["Period"])
                 state = _SessionState()
-                st = GlobalStub(state, pressed_keys={"global_module_manager_save_Period"})
+                st = GlobalStub(state, pressed_keys={"global_module_manager_save_Period_review"})
+                displayed = types.SimpleNamespace(
+                    widget_key="review", path="disposable-in-memory",
+                    view=types.SimpleNamespace(review=object(), raw_entries=library),
+                )
                 saved = []
-                def save(update):
-                    saved.append(update(copy.deepcopy(library)))
-                    return "disposable-in-memory", None
+                def save(_displayed, name, entry, **options):
+                    saved.append({name: entry})
+                    return True
                 namespace = dict(st=st, profiled_render=lambda label: lambda fn: fn,
                     parse_prompt=parse_prompt, MODULE_TYPES=MODULE_TYPES,
                     GLOBAL_MODULE_CATEGORIES=operations.GLOBAL_MODULE_CATEGORIES,
@@ -310,10 +315,10 @@ class ProjectModuleInspectorWorkspaceStateTests(unittest.TestCase):
                     validate_library_module_body=validate_library_module_body,
                     update_module_entry_preserving_metadata=operations.update_module_entry_preserving_metadata,
                     save_and_cache_global_module_library=save,
-                    GlobalModuleLibraryWriteConflict=RuntimeError)
+                    preserve_global_module_graph_fields=preserve_global_module_graph_fields)
                 namespace = self._load_functions("render_global_module_manager_section", namespace=namespace)
                 namespace["render_global_module_manager_section"](None, library,
-                    dict(all_names=["Period"], matched_names=["Period"], matched_count=1))
+                    dict(all_names=["Period"], matched_names=["Period"], matched_count=1), displayed)
                 self.assertEqual(len(saved), 1)
                 self.assertEqual(saved[0]["Period"]["body"], before["body"])
                 self.assertEqual(saved[0]["Period"]["core_tokens"], before["core_tokens"])

@@ -376,29 +376,6 @@ class GlobalModuleLibrarySearchUiWiringTests(unittest.TestCase):
             renderer,
         )
 
-    def test_session_cache_prevents_query_reruns_from_reloading_json(self):
-        library = {"module": {"body": "prompt"}}
-        state = _SessionState(settings={"global_module_library_dir": "x"})
-        load_calls = []
-        namespace = self._load_functions(
-            "get_session_global_module_library",
-            namespace={
-                "st": types.SimpleNamespace(session_state=state),
-                "get_global_module_library_path": (
-                    lambda _settings: "x/global_modules.json"
-                ),
-                "load_global_module_library": (
-                    lambda _settings: load_calls.append(True) or library
-                ),
-            },
-        )
-
-        first = namespace["get_session_global_module_library"]()
-        second = namespace["get_session_global_module_library"]()
-        self.assertIs(first, library)
-        self.assertIs(second, library)
-        self.assertEqual(load_calls, [True])
-
     def test_query_filter_block_has_no_io_or_persistence_calls(self):
         renderer = self._function_source(
             "render_create_module_from_scratch_section"

@@ -3806,65 +3806,17 @@ def load_global_module_library(settings: dict = None) -> dict:
     try:
         with open(library_path, "r", encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
     if isinstance(data, dict) and isinstance(data.get("module_library"), dict):
         data = data["module_library"]
     if not isinstance(data, dict):
         return {}
-    return module_library_for_prompt_only_container(normalize_module_library(data))
-
-
-def save_global_module_library(module_library: dict, settings: dict = None) -> str:
-    """Atomically save the prompt-only Global Module Library.
-
-    Project-local ``reference_assets`` can never be serialized here.
-    """
-    from core.module_container_policy import module_library_for_prompt_only_container
-    from core.operations import normalize_module_library
-
-    library_path = get_global_module_library_path(settings)
-    library_dir = os.path.dirname(library_path)
-    os.makedirs(library_dir, exist_ok=True)
-    normalized_library = module_library_for_prompt_only_container(
-        normalize_module_library(module_library or {})
-    )
-    temporary_path = ""
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=library_dir,
-            prefix=f".{os.path.basename(library_path)}.",
-            suffix=".tmp",
-            delete=False,
-        ) as temporary_file:
-            temporary_path = temporary_file.name
-            json.dump(
-                normalized_library,
-                temporary_file,
-                cls=SetEncoder,
-                indent=2,
-                ensure_ascii=False,
-            )
-            temporary_file.flush()
-            os.fsync(temporary_file.fileno())
-        os.replace(temporary_path, library_path)
-        temporary_path = ""
-    except Exception:
-        if temporary_path:
-            try:
-                if os.path.isfile(temporary_path):
-                    os.remove(temporary_path)
-            except OSError:
-                logger.warning(
-                    "Could not remove temporary Global Module Library: %s",
-                    temporary_path,
-                    exc_info=True,
-                )
-        raise
-    return library_path
+        return module_library_for_prompt_only_container(normalize_module_library(data))
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        return {}
 
 
 def load_project_from_json(json_path: str) -> Project:
